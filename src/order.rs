@@ -71,3 +71,103 @@ impl Order {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+
+    use std::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn new_order_has_correct_initial_state() {
+        let order = Order::new(100, 1).unwrap();
+
+        assert_eq!(order.order_id, 1);
+        assert!(order.trades.is_empty());
+        assert_eq!(order.filled_quantity, 0);
+        assert_eq!(order.total_quantity, 100);
+        assert_eq!(order.status, OrderStatus::Open);
+    }
+
+    #[test]
+    fn invalid_order_creation() {
+        let order = Order::new(0, 1);
+
+        assert_eq!(order, Err(OrderError::InvalidQuantity));
+    }
+
+    #[test]
+    fn partial_fill() {
+        let mut order = Order::new(100, 1).unwrap();
+        order.apply_fill(42, 30).unwrap();
+
+        assert_eq!(order.trades.get(&42), Some(&30));
+        assert_eq!(order.trades.len(), 1);
+        assert_eq!(order.filled_quantity, 30);
+        assert_eq!(order.status, OrderStatus::PartiallyFilled);
+    }
+
+    #[test]
+    fn complete_fill() {
+        let mut order = Order::new(100, 1).unwrap();
+        order.apply_fill(42, 30).unwrap();
+
+        assert_eq!(order.trades.get(&42), Some(&30));
+        assert_eq!(order.trades.len(), 1);
+        assert_eq!(order.filled_quantity, 30);
+        assert_eq!(order.status, OrderStatus::PartiallyFilled);
+
+        order.apply_fill(43, 70).unwrap();
+        assert_eq!(order.trades.get(&42), Some(&30));
+        assert_eq!(order.trades.get(&43), Some(&70));
+        assert_eq!(order.trades.len(), 2);
+        assert_eq!(order.filled_quantity, 100);
+        assert_eq!(order.status, OrderStatus::Filled);
+    }
+
+    #[test]
+    fn duplicate_fill() {
+        let mut order = Order::new(100, 1).unwrap();
+        order.apply_fill(42, 30).unwrap();
+
+        let before_duplicate_fill = order.clone();
+        order.apply_fill(42, 30).unwrap();
+        assert_eq!(order, before_duplicate_fill);
+    }
+
+    #[test]
+    fn conflicting_fill() {
+        let mut order: Order = Order::new(100, 1).unwrap();
+        order.apply_fill(42, 30).unwrap();
+
+        let before_conflicting_fill = order.clone();
+        let result = order.apply_fill(42, 50);
+
+        assert_eq!(order, before_conflicting_fill);
+        assert_eq!(result, Err(OrderError::ConflictingOrder));
+    }
+
+    #[test]
+    fn overfill() {
+        let mut order: Order = Order::new(100, 1).unwrap();
+        order.apply_fill(42, 30).unwrap();
+
+        let before_overfill = order.clone();
+        let result = order.apply_fill(43, 71);
+
+        assert_eq!(order, before_overfill);
+        assert_eq!(result, Err(OrderError::OverFill));
+    }
+
+    #[test]
+    fn zero_qty_fill() {
+        let mut order = Order::new(100, 1).unwrap();
+        let before_zero_qty_fill = order.clone();
+
+        let result = order.apply_fill(42, 0);
+
+        assert_eq!(order, before_zero_qty_fill);
+        assert_eq!(result, Err(OrderError::InvalidQuantity));
+    }
+}
