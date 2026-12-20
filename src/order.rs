@@ -2,10 +2,17 @@ use std::collections::HashMap;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OrderStatus {
+    Initialised,
     Open,
     Filled,
     PartiallyFilled,
     Canceled,
+    Accepted,
+    Confirmed,
+    RejectedByRisk,
+    FailedToSend,
+    RejectedByExchange,
+    Submitted,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Order {
@@ -14,6 +21,7 @@ struct Order {
     filled_quantity: u64,
     total_quantity: u64,
     status: OrderStatus,
+    cancel_pending: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,6 +43,7 @@ impl Order {
             filled_quantity: 0,
             total_quantity,
             status: OrderStatus::Open,
+            cancel_pending:false,
         })
     }
 
@@ -88,6 +97,7 @@ mod tests {
         assert_eq!(order.filled_quantity, 0);
         assert_eq!(order.total_quantity, 100);
         assert_eq!(order.status, OrderStatus::Open);
+        assert_eq!(order.cancel_pending, false);
     }
 
     #[test]
