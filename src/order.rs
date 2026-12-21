@@ -1,14 +1,14 @@
-use std::collections::HashMap;
+use std::{collections::HashMap};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+use crate::{event::{OrderEvent, OrderEventKind, RiskRejectionReason, SendFailureReason}, order::{OrderError::InvalidTransition, OrderStatus::Submitted}};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderStatus {
-    Initialised,
-    Open,
+    Initialized,
     Filled,
     PartiallyFilled,
     Canceled,
     Accepted,
-    Confirmed,
     RejectedByRisk,
     FailedToSend,
     RejectedByExchange,
@@ -29,6 +29,7 @@ pub enum OrderError {
     OverFill,
     ConflictingOrder,
     InvalidQuantity,
+    InvalidTransition,
 }
 
 impl Order {
@@ -42,8 +43,8 @@ impl Order {
             trades: HashMap::new(),
             filled_quantity: 0,
             total_quantity,
-            status: OrderStatus::Open,
-            cancel_pending:false,
+            status: OrderStatus::Initialized,
+            cancel_pending: false,
         })
     }
 
@@ -79,7 +80,20 @@ impl Order {
         }
         Ok(())
     }
-}
+
+    fn apply_event(&mut self, event: &OrderEvent) -> Result<(), OrderError>{
+        match (self.status, event.kind){
+            (OrderStatus::Initialized, OrderEventKind::OrderSubmitted) => Ok(self.status = OrderStatus::Submitted) ,
+            (OrderStatus::Initialized, OrderEventKind::OrderRejectedByRisk(RiskRejectionReason::MaxNotionalExceeded { price, quantity })) => Ok(self.status = OrderStatus::RejectedByRisk),
+            (OrderStatus::Initialized, OrderEventKind::OrderFailedToSend(SendFailureReason::ConnectionFailed { port })) => Ok(self.status = OrderStatus::FailedToSend),
+                
+            _ => Err(OrderError::InvalidTransition)
+        }
+
+        }
+
+    }
+
 
 #[cfg(test)]
 mod tests {
@@ -96,8 +110,8 @@ mod tests {
         assert!(order.trades.is_empty());
         assert_eq!(order.filled_quantity, 0);
         assert_eq!(order.total_quantity, 100);
-        assert_eq!(order.status, OrderStatus::Open);
-        assert_eq!(order.cancel_pending, false);
+        assert_eq!(order.status, OrderStatus::Initialized);
+        assert!(!order.cancel_pending);
     }
 
     #[test]
@@ -148,7 +162,7 @@ mod tests {
 
     #[test]
     fn conflicting_fill() {
-        let mut order: Order = Order::new(100, 1).unwrap();
+        let mut order = Order::new(100, 1).unwrap();
         order.apply_fill(42, 30).unwrap();
 
         let before_conflicting_fill = order.clone();
@@ -160,7 +174,7 @@ mod tests {
 
     #[test]
     fn overfill() {
-        let mut order: Order = Order::new(100, 1).unwrap();
+        let mut order = Order::new(100, 1).unwrap();
         order.apply_fill(42, 30).unwrap();
 
         let before_overfill = order.clone();
