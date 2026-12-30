@@ -1,6 +1,6 @@
-use std::{collections::HashMap};
+use std::collections::HashMap;
 
-use crate::{event::{OrderEvent, OrderEventKind, RiskRejectionReason, SendFailureReason}, order::{OrderError::InvalidTransition, OrderStatus::Submitted}};
+use crate::event::{OrderEvent, OrderEventKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderStatus {
@@ -30,6 +30,7 @@ pub enum OrderError {
     ConflictingOrder,
     InvalidQuantity,
     InvalidTransition,
+    OrderIdMismatch,
 }
 
 impl Order {
@@ -81,19 +82,25 @@ impl Order {
         Ok(())
     }
 
-    fn apply_event(&mut self, event: &OrderEvent) -> Result<(), OrderError>{
-        match (self.status, event.kind){
-            (OrderStatus::Initialized, OrderEventKind::OrderSubmitted) => Ok(self.status = OrderStatus::Submitted) ,
-            (OrderStatus::Initialized, OrderEventKind::OrderRejectedByRisk(RiskRejectionReason::MaxNotionalExceeded { price, quantity })) => Ok(self.status = OrderStatus::RejectedByRisk),
-            (OrderStatus::Initialized, OrderEventKind::OrderFailedToSend(SendFailureReason::ConnectionFailed { port })) => Ok(self.status = OrderStatus::FailedToSend),
-                
-            _ => Err(OrderError::InvalidTransition)
+    fn apply_event(&mut self, event: &OrderEvent) -> Result<(), OrderError> {
+        if self.order_id != event.order_id() {
+            return Err(OrderError::OrderIdMismatch);
         }
+        match (self.status, event.kind) {
+            (OrderStatus::Initialized, OrderEventKind::OrderSubmitted) => {
+                Ok(self.status = OrderStatus::Submitted)
+            }
+            (OrderStatus::Initialized, OrderEventKind::OrderRejectedByRisk(_)) => {
+                Ok(self.status = OrderStatus::RejectedByRisk)
+            }
+            (OrderStatus::Initialized, OrderEventKind::OrderFailedToSend(_)) => {
+                Ok(self.status = OrderStatus::FailedToSend)
+            }
 
+            _ => Err(OrderError::InvalidTransition),
         }
-
     }
-
+}
 
 #[cfg(test)]
 mod tests {
@@ -193,5 +200,39 @@ mod tests {
 
         assert_eq!(order, before_zero_qty_fill);
         assert_eq!(result, Err(OrderError::InvalidQuantity));
+    }
+
+    #[test]
+    fn initialized_order_becomes_submitted() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+        assert_eq!(order.status, OrderStatus::Submitted);
+    }
+
+    #[test]
+    fn order_id_mismatch_event() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(102, 1, 1, OrderEventKind::OrderSubmitted);
+        let snapshot = order.clone();
+
+        let result = order.apply_event(&event);
+
+        assert_eq!(order, snapshot);
+        assert_eq!(result, Err(OrderError::OrderIdMismatch));
+    }
+
+    #[test]
+    fn invalid_transition_with_matching_ids() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(101, 1, 1, OrderEventKind::OrderAccepted);
+
+        let snapshot = order.clone();
+
+        let result = order.apply_event(&event);
+
+        assert_eq!(order, snapshot);
+        assert_eq!(result, Err(OrderError::InvalidTransition));
     }
 }
