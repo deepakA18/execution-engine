@@ -96,6 +96,9 @@ impl Order {
             (OrderStatus::Initialized, OrderEventKind::OrderFailedToSend(_)) => {
                 Ok(self.status = OrderStatus::FailedToSend)
             }
+            (OrderStatus::Submitted, OrderEventKind::OrderAccepted) => {
+                Ok(self.status = OrderStatus::Accepted)
+            }
 
             _ => Err(OrderError::InvalidTransition),
         }
@@ -106,6 +109,8 @@ impl Order {
 mod tests {
 
     use std::assert_eq;
+
+    use crate::event::{RiskRejectionReason, SendFailureReason};
 
     use super::*;
 
@@ -234,5 +239,80 @@ mod tests {
 
         assert_eq!(order, snapshot);
         assert_eq!(result, Err(OrderError::InvalidTransition));
+    }
+
+    #[test]
+    fn initialized_risk_rejection() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            1,
+            1,
+            OrderEventKind::OrderRejectedByRisk(RiskRejectionReason::MaxQuantityExceeded {
+                quantity: 100,
+            }),
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.status, OrderStatus::RejectedByRisk);
+
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            1,
+            1,
+            OrderEventKind::OrderRejectedByRisk(RiskRejectionReason::MaxNotionalExceeded {
+                price: 2,
+                quantity: 100,
+            }),
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.status, OrderStatus::RejectedByRisk);
+    }
+
+    #[test]
+    fn initialized_order_failed_to_send() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            1,
+            1,
+            OrderEventKind::OrderFailedToSend(SendFailureReason::ConnectionFailed { port: 3000 }),
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.status, OrderStatus::FailedToSend);
+
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            1,
+            1,
+            OrderEventKind::OrderFailedToSend(SendFailureReason::SerializationFailed {
+                field: "quantity",
+            }),
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.status, OrderStatus::FailedToSend);
+    }
+
+    #[test]
+    fn submitted_to_accepted() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event: OrderEvent = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.status, OrderStatus::Accepted);
     }
 }
