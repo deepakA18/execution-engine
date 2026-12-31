@@ -103,7 +103,23 @@ impl Order {
                 self.status = OrderStatus::RejectedByExchange;
                 Ok(())
             }
-
+            (OrderStatus::Accepted, OrderEventKind::Fill { trade_id, quantity }) => {
+                self.apply_fill(trade_id, quantity)
+            }
+            (OrderStatus::PartiallyFilled, OrderEventKind::Fill { trade_id, quantity }) => {
+                self.apply_fill(trade_id, quantity)
+            }
+            (OrderStatus::Filled, OrderEventKind::Fill { trade_id, quantity }) => {
+                self.apply_fill(trade_id, quantity)
+            }
+            (OrderStatus::Submitted, OrderEventKind::Fill { trade_id, quantity }) => {
+                //valid execution can move order directly from Submitted to Filled/PartiallyFilled
+                self.apply_fill(trade_id, quantity)
+            }
+            (OrderStatus::PartiallyFilled, OrderEventKind::OrderAccepted) => {
+                //delay acceptance arrives afterward
+                Ok(())
+            }
             _ => Err(OrderError::InvalidTransition),
         }
     }
@@ -340,5 +356,255 @@ mod tests {
 
             assert_eq!(order.status, OrderStatus::RejectedByExchange, "{reason:?}");
         }
+    }
+
+    #[test]
+    fn accepted_order_receiving_fill() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 30,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.filled_quantity, 30);
+        assert_eq!(order.status, OrderStatus::PartiallyFilled);
+        assert_eq!(order.trades.get(&42), Some(&30));
+        assert_eq!(order.trades.len(), 1);
+    }
+
+    #[test]
+    fn partial_fill_order_applying_two_distinct_fill() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 30,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            4,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 43,
+                quantity: 70,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.filled_quantity, 100);
+        assert_eq!(order.status, OrderStatus::Filled);
+        assert_eq!(order.trades.get(&42), Some(&30));
+        assert_eq!(order.trades.get(&43), Some(&70));
+
+        assert_eq!(order.trades.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_fill_to_apply_fill() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 100,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        let mut snapshot = order.clone();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            4,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 100,
+            },
+        );
+
+        snapshot.apply_event(&event).unwrap();
+
+        assert_eq!(order, snapshot);
+        assert_eq!(order.filled_quantity, 100);
+    }
+
+    #[test]
+    fn conflicting_fill_after_completion() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 100,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        let mut snapshot = order.clone();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            4,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 70,
+            },
+        );
+
+        let result = snapshot.apply_event(&event);
+
+        assert_eq!(order, snapshot);
+        assert_eq!(result, Err(OrderError::ConflictingOrder));
+    }
+
+    #[test]
+    fn new_trade_after_completion() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 100,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        let mut snapshot = order.clone();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            4,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 43,
+                quantity: 1,
+            },
+        );
+
+        let result = snapshot.apply_event(&event);
+
+        assert_eq!(order, snapshot);
+        assert_eq!(result, Err(OrderError::OverFill));
+    }
+
+    #[test]
+    fn fill_arriving_before_acceptance() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            2,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 30,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        assert_eq!(order.status, OrderStatus::PartiallyFilled);
+        assert_eq!(order.filled_quantity, 30);
+        assert_eq!(order.trades.get(&42), Some(&30));
+    }
+
+    #[test]
+    fn delay_acceptance_handle() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            2,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 30,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        let mut snapshot = order.clone();
+
+        let event = OrderEvent::new(101, 3, 1, OrderEventKind::OrderAccepted);
+
+        snapshot.apply_event(&event).unwrap();
+
+        assert_eq!(order, snapshot);
+        assert_eq!(order.status, OrderStatus::PartiallyFilled);
+        assert_eq!(order.filled_quantity, 30);
+        assert_eq!(order.trades.get(&42), Some(&30));
     }
 }
