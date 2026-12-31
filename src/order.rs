@@ -99,6 +99,10 @@ impl Order {
             (OrderStatus::Submitted, OrderEventKind::OrderAccepted) => {
                 Ok(self.status = OrderStatus::Accepted)
             }
+            (OrderStatus::Submitted, OrderEventKind::OrderRejectedByExchange(_)) => {
+                self.status = OrderStatus::RejectedByExchange;
+                Ok(())
+            }
 
             _ => Err(OrderError::InvalidTransition),
         }
@@ -110,7 +114,7 @@ mod tests {
 
     use std::assert_eq;
 
-    use crate::event::{RiskRejectionReason, SendFailureReason};
+    use crate::event::{ExchangeRejectionReason, RiskRejectionReason, SendFailureReason};
 
     use super::*;
 
@@ -314,5 +318,27 @@ mod tests {
         order.apply_event(&event).unwrap();
 
         assert_eq!(order.status, OrderStatus::Accepted);
+    }
+
+    #[test]
+    fn submitted_to_rejectedbyexchange() {
+        let reasons = [
+            ExchangeRejectionReason::InsufficientMargin { required: 101 },
+            ExchangeRejectionReason::InvalidPrice { price: 0 },
+            ExchangeRejectionReason::Unknown,
+        ];
+
+        for reason in reasons {
+            let mut order = Order::new(100, 101).unwrap();
+            let event: OrderEvent = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+            order.apply_event(&event).unwrap();
+
+            let event: OrderEvent =
+                OrderEvent::new(101, 2, 1, OrderEventKind::OrderRejectedByExchange(reason));
+            order.apply_event(&event).unwrap();
+
+            assert_eq!(order.status, OrderStatus::RejectedByExchange, "{reason:?}");
+        }
     }
 }
