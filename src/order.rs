@@ -1,9 +1,6 @@
 use std::collections::HashMap;
 
-use crate::{
-    event::{OrderEvent, OrderEventKind},
-    order::OrderStatus::Accepted,
-};
+use crate::event::{OrderEvent, OrderEventKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrderStatus {
@@ -155,35 +152,31 @@ impl Order {
         }
     }
 
-    fn request_cancel(&mut self) -> Result<bool, OrderError> {
-        match self.status{
-            OrderStatus::Accepted => {
-                if self.cancel_pending{
+    fn request_cancel(&self) -> Result<bool, OrderError> {
+        match self.status {
+            OrderStatus::Accepted | OrderStatus::PartiallyFilled => {
+                if self.cancel_pending {
                     Ok(false)
-                }
-                else {
-                    self.cancel_pending = true;
+                } else {
                     Ok(true)
                 }
             }
-            _ => Err(OrderError::InvalidTransition){
-                from: self.status,
-                event: 
-
-            }
+            _ => Err(OrderError::InvalidTransition),
         }
-            
-    } 
+    }
 }
 
 #[cfg(test)]
 mod tests {
 
-    use std::{assert_eq, io::ErrorKind::AlreadyExists};
+    use std::assert_eq;
 
-    use crate::event::{
-        CancelRejectionReason::{self, OrderNotFound, Unknown},
-        ExchangeRejectionReason, RiskRejectionReason, SendFailureReason,
+    use crate::{
+        event::{
+            CancelRejectionReason::{self, OrderNotFound, Unknown},
+            ExchangeRejectionReason, RiskRejectionReason, SendFailureReason,
+        },
+        order::OrderError::InvalidTransition,
     };
 
     use super::*;
@@ -967,7 +960,7 @@ mod tests {
     }
 
     #[test]
-    fn request_cancel_twice_on_accepted(){
+    fn request_cancel_twice_on_accepted() {
         let mut order = Order::new(100, 101).unwrap();
         let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
 
@@ -977,17 +970,104 @@ mod tests {
 
         order.apply_event(&event).unwrap();
 
-        let event: OrderEvent = OrderEvent::new(101, 3, 1, OrderEventKind::CancelRequested);
-       let result =  order.apply_event(&event).unwrap();
+        let result = order.request_cancel();
 
         assert_eq!(result, Ok(true));
-        let event: OrderEvent = OrderEvent::new(101, 4, 1, OrderEventKind::CancelRequested);
+        assert!(!order.cancel_pending);
+        let event: OrderEvent = OrderEvent::new(101, 3, 1, OrderEventKind::CancelRequested);
 
-        let result2 = order.apply_event(&event).unwrap();
+        order.apply_event(&event).unwrap();
+
+        let result2 = order.request_cancel();
 
         assert_eq!(result2, Ok(false));
 
         assert_eq!(order.status, OrderStatus::Accepted);
         assert_eq!(order.cancel_pending, true);
+    }
+
+    #[test]
+    fn request_cancel_twice_on_partially_filled() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event: OrderEvent = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 30,
+            },
+        );
+
+        order.apply_event(&event).unwrap();
+
+        let result = order.request_cancel();
+
+        assert_eq!(result, Ok(true));
+
+        let event: OrderEvent = OrderEvent::new(101, 4, 1, OrderEventKind::CancelRequested);
+
+        order.apply_event(&event).unwrap();
+
+        let result2 = order.request_cancel();
+
+        assert_eq!(result2, Ok(false));
+
+        assert_eq!(order.status, OrderStatus::PartiallyFilled);
+        assert_eq!(order.cancel_pending, true);
+    }
+
+    #[test]
+    fn request_cancel_after_filled() {
+        let mut order = Order::new(100, 101).unwrap();
+        let event = OrderEvent::new(101, 1, 1, OrderEventKind::OrderSubmitted);
+
+        order.apply_event(&event).unwrap();
+
+        let event = OrderEvent::new(101, 2, 1, OrderEventKind::OrderAccepted);
+
+        order.apply_event(&event).unwrap();
+
+        let event = OrderEvent::new(
+            101,
+            3,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 42,
+                quantity: 30,
+            },
+        );
+        order.apply_event(&event).unwrap();
+
+        let event = OrderEvent::new(
+            101,
+            4,
+            1,
+            OrderEventKind::Fill {
+                trade_id: 43,
+                quantity: 70,
+            },
+        );
+        order.apply_event(&event).unwrap();
+
+        let snapshot = order.clone();
+
+        let result = order.request_cancel();
+
+        assert_eq!(result, Err(InvalidTransition));
+        assert_eq!(order, snapshot);
+        assert_eq!(order.status, OrderStatus::Filled);
+        assert_eq!(order.filled_quantity, 100);
+        assert_eq!(order.trades.get(&42), Some(&30));
+        assert_eq!(order.trades.get(&43), Some(&70));
+        assert_eq!(order.trades.len(), 2);
     }
 }
